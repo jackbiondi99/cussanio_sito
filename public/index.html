@@ -279,12 +279,13 @@ function buildModel(d){
   const roster = Object.values(players).filter(p => p.active);
   roster.forEach(p => {
     p.pG = p.pV + p.pN + p.pS;
+    p.pPt = p.pV * 3 + p.pN;
     p.pPV = p.pG ? p.pV / p.pG : null;
     p.pPres = nSess ? p.pG / nSess : null;
     p.score = p.pG ? p.pV * 1000 + p.pPV * 100 : -1;
   });
-  const ranking = roster.slice().sort((a, b) => b.score - a.score || byName(a, b));
-  ranking.forEach((p, i) => p.rank = (i && ranking[i - 1].score === p.score) ? ranking[i - 1].rank : i + 1);
+  const ranking = roster.slice().sort((a, b) => b.pPt - a.pPt || b.pV - a.pV || (b.pPV ?? -1) - (a.pPV ?? -1) || byName(a, b));
+  ranking.forEach((p, i) => p.rank = i + 1);
 
   const withGames = roster.filter(p => p.pG > 0);
   const mvp = withGames.slice().sort((a, b) => b.pV - a.pV || b.pPV - a.pPV || byName(a, b))[0];
@@ -299,21 +300,27 @@ function buildModel(d){
   const top5P = roster.slice().sort((a, b) => (b.pPres ?? 0) - (a.pPres ?? 0) || b.pV - a.pV || byName(a, b)).slice(0, 5);
   const worst5P = roster.slice().sort((a, b) => (a.pPres ?? 0) - (b.pPres ?? 0) || byName(a, b)).slice(0, 5);
 
+  const isGK = p => /^(por|portiere|gk)$/i.test(norm(p.ruolo));
   const squad = Object.values(players).filter(p => p.active || p.pres > 0);
-  squad.forEach(p => { p.golPG = p.pres ? p.gol / p.pres : 0; p.assPG = p.pres ? p.ass / p.pres : 0; });
+  squad.forEach(p => {
+    p.golPG = p.pres ? p.gol / p.pres : 0;
+    p.assPG = p.pres ? p.ass / p.pres : 0;
+    p.ga = p.gol + p.ass;
+  });
+  const fieldPlayers = squad.filter(p => !isGK(p) && p.pres > 0);
   const scorers   = squad.filter(p => p.gol > 0).sort((a, b) => b.gol - a.gol || b.pres - a.pres || byName(a, b));
   const assisters = squad.filter(p => p.ass > 0).sort((a, b) => b.ass - a.ass || b.pres - a.pres || byName(a, b));
   const golAvg    = squad.filter(p => p.gol > 0).sort((a, b) => b.golPG - a.golPG || b.gol - a.gol || byName(a, b));
   const assAvg    = squad.filter(p => p.ass > 0).sort((a, b) => b.assPG - a.assPG || b.ass - a.ass || byName(a, b));
-  const presente  = squad.filter(p => p.pres > 0).sort((a, b) => b.pres - a.pres || a.usc - b.usc || byName(a, b))[0];
+  const presente  = fieldPlayers.slice().sort((a, b) => b.pres - a.pres || a.usc - b.usc || byName(a, b))[0];
   const supersub  = squad.filter(p => p.sub > 0).sort((a, b) => b.sub - a.sub || b.pres - a.pres || byName(a, b))[0];
   const fiato     = squad.filter(p => p.usc > 0).sort((a, b) => b.usc - a.usc || a.pres - b.pres || byName(a, b))[0];
-  const tiesOf = (best, eq) => best ? squad.filter(p => p !== best && eq(p, best)).length : 0;
+  const tiesOf = (best, eq, pool = squad) => best ? pool.filter(p => p !== best && eq(p, best)).length : 0;
 
   return { teams, table, played, next, outcome, lastRound, squad, ranking, mvp, mvpTies, nera, neraTies,
            top5V, worst5V, top5P, worst5P, nSess, soglia,
            scorers, assisters, golAvg, assAvg, presente, supersub, fiato,
-           presenteTies: tiesOf(presente, (p, b) => p.pres === b.pres && p.usc === b.usc),
+           presenteTies: tiesOf(presente, (p, b) => p.pres === b.pres && p.usc === b.usc, fieldPlayers),
            supersubTies: tiesOf(supersub, (p, b) => p.sub === b.sub && p.pres === b.pres),
            fiatoTies:    tiesOf(fiato,    (p, b) => p.usc === b.usc && p.pres === b.pres),
            me: table.find(t => t.name === TEAM) };
@@ -409,20 +416,43 @@ function renderSquadra(M){
     + `<div class="card"><h2>Ultimi risultati</h2>${last}</div>`;
 }
 
+let cSort = { key: null, dir: -1 };
 function renderClassifica(M){
-  const rows = M.table.map(t => `<tr class="${t.name === TEAM ? 'me' : ''}">
+  const cols = [
+    ['name', 'Squadra', 'l'],
+    ['Pt', 'Pt'],
+    ['G', 'G'],
+    ['V', 'V'],
+    ['N', 'N'],
+    ['P', 'P'],
+    ['GF', 'GF'],
+    ['GS', 'GS'],
+    ['DR', 'DR']
+  ];
+  const list = cSort.key
+    ? M.table.slice().sort((a, b) => {
+        const k = cSort.key;
+        if (k === 'name') return cSort.dir * byName(a, b);
+        return cSort.dir * (a[k] - b[k]) || b.Pt - a.Pt || b.DR - a.DR || b.GF - a.GF || byName(a, b);
+      })
+    : M.table;
+
+  const rows = list.map(t => `<tr class="${t.name === TEAM ? 'me' : ''}">
       <td class="num">${t.pos}</td>
       <td class="l name"><div class="team">${teamLogo(M, t.name)}<span>${esc(t.name)}</span></div></td>
-      <td class="num"><b>${t.Pt}</b></td><td class="num">${t.G}</td><td class="num">${t.V}</td><td class="num">${t.N}</td><td class="num">${t.P}</td>
-      <td class="num">${t.GF}:${t.GS}</td><td class="num">${t.DR > 0 ? '+' : ''}${t.DR}</td></tr>`).join('');
+      <td class="num"><b>${t.Pt}</b></td>
+      <td class="num">${t.G}</td><td class="num">${t.V}</td><td class="num">${t.N}</td><td class="num">${t.P}</td>
+      <td class="num">${t.GF}</td><td class="num">${t.GS}</td>
+      <td class="num">${t.DR > 0 ? '+' : ''}${t.DR}</td></tr>`).join('');
   const pen = M.table.some(t => t.pen) ? ' Le penalizzazioni sono già sottratte ai punti.' : '';
   return `<div class="card"><h2>Classifica · Girone B</h2><div class="tscroll"><table>
-    <thead><tr><th>#</th><th class="l">Squadra</th><th>Pt</th><th>G</th><th>V</th><th>N</th><th>P</th><th>Gol</th><th>DR</th></tr></thead>
+    <thead><tr><th>#</th>${cols.map(([k, l, c]) =>
+      `<th class="sort ${c || ''} ${cSort.key === k ? 'on' : ''}" data-k="${k}">${l}</th>`).join('')}</tr></thead>
     <tbody>${rows}</tbody></table></div>
-    <div class="legend">A pari punti: differenza reti, poi gol fatti.${pen}</div></div>`;
+    <div class="legend">GF = gol fatti · GS = gol subiti · DR = differenza reti. A pari punti: differenza reti, poi gol fatti.${pen} Tocca un'intestazione per ordinare.</div></div>`;
 }
 
-let gSort = { key: 'gol', dir: -1 };
+let gSort = { key: 'ga', dir: -1 };
 function renderGiocatori(M){
   const pres = p => `${p.pres} ${p.pres === 1 ? 'presenza' : 'presenze'}`;
   const leaders = `<div class="section-title">Classifiche</div>
@@ -443,31 +473,58 @@ function renderGiocatori(M){
       ${spotlight('Fiato corto', M.fiato,
           M.fiato ? `sostituito <strong>${M.fiato.usc}</strong> ${M.fiato.usc === 1 ? 'volta' : 'volte'} · ${pres(M.fiato)}` : '', M.fiatoTies)}
     </div>`;
-  const cols = [['name', 'Giocatore', 'l'], ['pres', 'Pres'], ['tit', 'Tit'], ['sub', 'Sub'], ['usc', 'Usc'], ['gol', 'Gol'], ['ass', 'Ass']];
+  const cols = [
+    ['name', 'Giocatore', 'l'],
+    ['pres', 'Pres'],
+    ['tit', 'Tit'],
+    ['sub', 'Sub'],
+    ['usc', 'Usc'],
+    ['gol', 'Gol'],
+    ['ass', 'Ass'],
+    ['ga', 'G+A']
+  ];
   const list = M.squad.slice().sort((a, b) => {
     const k = gSort.key;
-    if (k === 'name') return byName(a, b);
-    return gSort.dir * (a[k] - b[k]) || b.gol - a.gol || b.ass - a.ass || b.pres - a.pres || byName(a, b);
+    if (k === 'name') return gSort.dir * byName(a, b);
+    return gSort.dir * (a[k] - b[k]) || b.ga - a.ga || b.gol - a.gol || b.ass - a.ass || byName(a, b);
   });
   const rows = list.map(p => `<tr><td class="l name">${esc(p.name)}</td>${cols.slice(1).map(([k]) =>
-      `<td class="num">${k === 'gol' || k === 'ass' ? (p[k] ? `<b>${p[k]}</b>` : '0') : p[k]}</td>`).join('')}</tr>`).join('');
+      `<td class="num">${['gol', 'ass', 'ga'].includes(k) ? (p[k] ? `<b>${p[k]}</b>` : '0') : p[k]}</td>`).join('')}</tr>`).join('');
   const table = `<div class="section-title">Tutti i giocatori</div>
     <div class="card"><h2>Statistiche campionato</h2><div class="tscroll"><table>
       <thead><tr>${cols.map(([k, l, c]) => `<th class="sort ${c || ''} ${gSort.key === k ? 'on' : ''}" data-k="${k}">${l}</th>`).join('')}</tr></thead>
       <tbody>${rows}</tbody></table></div>
-      <div class="legend">Pres = presenze · Tit = da titolare · Sub = entrato dalla panchina · Usc = sostituito. Tocca un'intestazione per ordinare.</div></div>`;
+      <div class="legend">Pres = presenze · Tit = da titolare · Sub = entrato dalla panchina · Usc = sostituito · G+A = gol + assist. Tocca un'intestazione per ordinare.</div></div>`;
   return leaders + special + table;
 }
 
+let pSort = { key: 'pPt', dir: -1 };
 function renderPartitelle(M){
-  const rows = M.ranking.map(p => `<tr>
-      <td class="num">${p.rank}</td><td class="l name">${esc(p.name)}</td>
+  const cols = [
+    ['name', 'Giocatore', 'l'],
+    ['pPt', 'Pt.'],
+    ['pV', 'V'],
+    ['pN', 'P'],
+    ['pS', 'S'],
+    ['pPV', '% V'],
+    ['pPres', '% Pres.']
+  ];
+  const sorted = M.ranking.slice().sort((a, b) => {
+    const k = pSort.key;
+    if (k === 'name') return pSort.dir * byName(a, b);
+    const va = a[k] ?? -1, vb = b[k] ?? -1;
+    return pSort.dir * (va - vb) || b.pPt - a.pPt || b.pV - a.pV || byName(a, b);
+  });
+  const rows = sorted.map((p, idx) => `<tr>
+      <td class="num">${idx + 1}</td><td class="l name">${esc(p.name)}</td>
+      <td class="num"><b>${p.pPt}</b></td>
       <td class="num">${p.pV}</td><td class="num">${p.pN}</td><td class="num">${p.pS}</td>
       <td class="num">${pct(p.pPV)}</td><td class="num">${pct(p.pPres)}</td></tr>`).join('');
   const rank = `<div class="card rank"><h2>Power ranking</h2><div class="tscroll"><table>
-      <thead><tr><th>#</th><th class="l">Giocatore</th><th>V</th><th>P</th><th>S</th><th>% V</th><th>% Pres.</th></tr></thead>
+      <thead><tr><th>#</th>${cols.map(([k, l, c]) =>
+        `<th class="sort ${c || ''} ${pSort.key === k ? 'on' : ''}" data-k="${k}">${l}</th>`).join('')}</tr></thead>
       <tbody>${rows}</tbody></table></div>
-      <div class="legend">Ordine: vittorie, poi % vittorie. Sessioni giocate: ${M.nSess}.</div></div>`;
+      <div class="legend">Pt. = 3×V + 1×P (3 pt vittoria, 1 pt pareggio, 0 pt sconfitta). Sessioni giocate: ${M.nSess}. Tocca un'intestazione per ordinare.</div></div>`;
   const note = `Solo chi ha giocato almeno ${M.soglia} ${M.soglia === 1 ? 'sessione' : 'sessioni'} su ${M.nSess}.`;
   return `<div class="pgrid">${rank}
     <div class="stack">
@@ -498,10 +555,19 @@ function renderAll(M, info){
 
 document.addEventListener('click', e => {
   const th = e.target.closest('th.sort');
-  if (th && MODEL){
-    const k = th.dataset.k;
+  if (!th || !MODEL) return;
+  const k = th.dataset.k;
+  const tab = th.closest('section.tab')?.id;
+
+  if (tab === 'tab-giocatori'){
     gSort = { key: k, dir: gSort.key === k ? -gSort.dir : -1 };
     document.getElementById('tab-giocatori').innerHTML = renderGiocatori(MODEL);
+  } else if (tab === 'tab-partitelle'){
+    pSort = { key: k, dir: pSort.key === k ? -pSort.dir : -1 };
+    document.getElementById('tab-partitelle').innerHTML = renderPartitelle(MODEL);
+  } else if (tab === 'tab-classifica'){
+    cSort = { key: k, dir: cSort.key === k ? -cSort.dir : -1 };
+    document.getElementById('tab-classifica').innerHTML = renderClassifica(MODEL);
   }
 });
 
